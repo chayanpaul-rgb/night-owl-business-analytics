@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Virtual environment
+.venv/
+venv/
+
+# Data
+data/raw/*
+data/processed/*
+
+# Database
+*.db
+*.sqlite
+
+# System
+.DS_Store
+Thumbs.db

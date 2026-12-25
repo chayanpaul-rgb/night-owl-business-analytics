@@ -465,20 +465,31 @@ st.dataframe(
 
 
 
-# PROFITABILITY VIEW TOGGLE
-
+# ============================================================
+# PROFITABILITY ANALYSIS
+# ============================================================
 
 st.divider()
-
 st.header("Profitability Analysis")
 
-# COST ASSUMPTIONS
+
+# ------------------------------------------------------------
+# 1. COST ASSUMPTIONS
+# ------------------------------------------------------------
+
 GROSS_MARGIN = 0.22
 PACKAGING_COST = 7.0
 NIGHT_STORE_COST = 2300.0
 
-# LOAD SUPPORTING COST DATA
+LAUNCH_DATE = pd.Timestamp("2026-09-28").date()
+
+
+# ------------------------------------------------------------
+# 2. LOAD SUPPORTING COST DATA
+# ------------------------------------------------------------
+
 try:
+
     rider_cost_data = pd.read_csv(
         "data/raw/cost_rider_by_hour.csv"
     )
@@ -488,17 +499,23 @@ try:
     )
 
 except FileNotFoundError:
+
     st.error(
         "Could not load cost_rider_by_hour.csv or stores.csv. "
         "Check that both files are present in data/raw/."
     )
+
     st.stop()
 
 
-# FIND COST DATA COLUMNS
+# ------------------------------------------------------------
+# 3. IDENTIFY REQUIRED COLUMNS
+# ------------------------------------------------------------
+
 def find_column(data, possible_names):
 
     for name in possible_names:
+
         if name in data.columns:
             return name
 
@@ -512,8 +529,12 @@ rider_hour_col = find_column(
 
 rider_cost_col = find_column(
     rider_cost_data,
-    ["rider_cost", "rider_cost_inr",
-     "cost_per_order", "rider_cost_per_order"]
+    [
+        "rider_cost",
+        "rider_cost_inr",
+        "cost_per_order",
+        "rider_cost_per_order"
+    ]
 )
 
 store_city_col = find_column(
@@ -523,8 +544,11 @@ store_city_col = find_column(
 
 store_enabled_col = find_column(
     stores_data,
-    ["night_enabled", "is_night_enabled",
-     "night_store_enabled"]
+    [
+        "night_enabled",
+        "is_night_enabled",
+        "night_store_enabled"
+    ]
 )
 
 
@@ -537,20 +561,30 @@ if any(x is None for x in [
 
     st.error(
         "Could not identify the required cost columns. "
-        "Please check the column names in the rider cost "
-        "and stores CSV files."
+        "Please check your supporting CSV files."
     )
 
-    st.write("Rider cost columns:", list(rider_cost_data.columns))
-    st.write("Store columns:", list(stores_data.columns))
+    st.write(
+        "Rider cost columns:",
+        list(rider_cost_data.columns)
+    )
+
+    st.write(
+        "Store columns:",
+        list(stores_data.columns)
+    )
 
     st.stop()
 
 
-# PREPARE ORDER-LEVEL PROFITABILITY DATA
+# ------------------------------------------------------------
+# 4. PREPARE ORDER DATA
+# ------------------------------------------------------------
+
 profit_data = filtered.copy()
 
 required_columns = [
+    "order_id",
     "gmv",
     "discount",
     "delivery_fee",
@@ -564,13 +598,64 @@ missing_columns = [
 ]
 
 if missing_columns:
+
     st.error(
-        f"Missing columns in orders data: {missing_columns}"
+        f"Missing required columns: {missing_columns}"
     )
+
     st.stop()
 
 
-# MATCH RIDER COST BY ORDER HOUR
+# Use delivered orders only, if status is available.
+
+if "status" in profit_data.columns:
+
+    profit_data = profit_data[
+        profit_data["status"].astype(str).str.upper()
+        == "DELIVERED"
+    ].copy()
+
+
+# Exclude test orders, if the column exists.
+
+if "is_test" in profit_data.columns:
+
+    profit_data = profit_data[
+        profit_data["is_test"].astype(str).str.lower()
+        .isin(["false", "0", "no"])
+    ].copy()
+
+
+# Ensure numerical columns are numeric.
+
+for col in [
+    "gmv",
+    "discount",
+    "delivery_fee",
+    "hour"
+]:
+
+    profit_data[col] = pd.to_numeric(
+        profit_data[col],
+        errors="coerce"
+    )
+
+
+profit_data = profit_data.dropna(
+    subset=[
+        "order_id",
+        "gmv",
+        "discount",
+        "delivery_fee",
+        "hour"
+    ]
+)
+
+
+# ------------------------------------------------------------
+# 5. MATCH RIDER COST WITH ORDER HOUR
+# ------------------------------------------------------------
+
 rider_cost_data[rider_hour_col] = pd.to_numeric(
     rider_cost_data[rider_hour_col],
     errors="coerce"
@@ -581,33 +666,46 @@ rider_cost_data[rider_cost_col] = pd.to_numeric(
     errors="coerce"
 )
 
-rider_cost_lookup = rider_cost_data.set_index(
-    rider_hour_col
-)[rider_cost_col]
+rider_cost_lookup = (
+    rider_cost_data
+    .dropna(subset=[rider_hour_col, rider_cost_col])
+    .drop_duplicates(subset=[rider_hour_col])
+    .set_index(rider_hour_col)[rider_cost_col]
+)
 
 profit_data["rider_cost"] = (
-    profit_data["hour"]
-    .map(rider_cost_lookup)
+    profit_data["hour"].map(rider_cost_lookup)
 )
+
 
 if profit_data["rider_cost"].isna().any():
 
     st.error(
-        "Some order hours do not have a matching rider cost. "
+        "Some orders do not have a matching rider cost. "
         "Please check cost_rider_by_hour.csv."
     )
+
     st.stop()
 
 
-# CALCULATE NET REVENUE
+# ------------------------------------------------------------
+# 6. CALCULATE NET REVENUE
+# ------------------------------------------------------------
+
 profit_data["net_revenue"] = (
-    GROSS_MARGIN *
-    (profit_data["gmv"] - profit_data["discount"])
+    GROSS_MARGIN
+    * (
+        profit_data["gmv"]
+        - profit_data["discount"]
+    )
     + profit_data["delivery_fee"]
 )
 
 
-# CALCULATE ORDER-LEVEL COSTS
+# ------------------------------------------------------------
+# 7. CALCULATE ORDER-LEVEL CONTRIBUTION
+# ------------------------------------------------------------
+
 profit_data["packaging_cost"] = PACKAGING_COST
 
 profit_data["contribution_before_store_cost"] = (
@@ -617,60 +715,114 @@ profit_data["contribution_before_store_cost"] = (
 )
 
 
-# AGGREGATE DAY AND NIGHT CONTRIBUTION
+# ------------------------------------------------------------
+# 8. AGGREGATE DAY AND NIGHT PERFORMANCE
+# ------------------------------------------------------------
+
 profit_summary = (
-    profit_data.groupby("order_period")
+    profit_data
+    .groupby("order_period")
     .agg(
         total_orders=("order_id", "nunique"),
         net_revenue=("net_revenue", "sum"),
         rider_cost=("rider_cost", "sum"),
         packaging_cost=("packaging_cost", "sum"),
         contribution_before_store_cost=(
-            "contribution_before_store_cost", "sum"
+            "contribution_before_store_cost",
+            "sum"
         )
     )
     .reset_index()
 )
 
 
-# CALCULATE NIGHT STORE OPERATING COST
-# Only count applicable store-nights from launch onwards.
+# ------------------------------------------------------------
+# 9. CALCULATE NIGHT STORE OPERATING COST
+# ------------------------------------------------------------
+
+# Convert selected dates into Python date objects.
 
 cost_start_date = max(
-    start_date,
-    launch_date
+    pd.Timestamp(start_date).date(),
+    LAUNCH_DATE
 )
 
-if end_date >= cost_start_date:
+cost_end_date = pd.Timestamp(end_date).date()
+
+
+# Count every calendar night in the selected analysis period.
+# This includes nights when a store received zero orders.
+
+if cost_end_date >= cost_start_date:
 
     operating_nights = (
-        end_date - cost_start_date
+        cost_end_date - cost_start_date
     ).days + 1
 
 else:
+
     operating_nights = 0
 
+
+# Standardise store city names.
+
+stores_data[store_city_col] = (
+    stores_data[store_city_col]
+    .astype(str)
+    .str.strip()
+    .str.lower()
+)
+
+selected_city_names = [
+    str(city).strip().lower()
+    for city in selected_cities
+]
+
+
+# Convert night-enabled column into Boolean values.
 
 stores_data[store_enabled_col] = (
     stores_data[store_enabled_col]
     .astype(str)
+    .str.strip()
     .str.lower()
     .isin(["true", "1", "yes"])
 )
 
+
+# Identify night-enabled stores in selected cities.
+
 night_enabled_stores = stores_data[
-    (stores_data[store_enabled_col]) &
-    (stores_data[store_city_col].isin(selected_cities))
+    (
+        stores_data[store_enabled_col]
+        == True
+    )
+    &
+    (
+        stores_data[store_city_col]
+        .isin(selected_city_names)
+    )
 ]
 
+
+number_of_night_stores = (
+    night_enabled_stores[store_city_col].count()
+)
+
+
+# Total store operating cost.
+
 total_night_store_cost = (
-    len(night_enabled_stores)
+    number_of_night_stores
     * operating_nights
     * NIGHT_STORE_COST
 )
 
 
-# APPLY NIGHT STORE COST ONLY TO NIGHT OPERATIONS
+# ------------------------------------------------------------
+# 10. APPLY NIGHT STORE COST
+# ------------------------------------------------------------
+
 profit_summary["night_store_cost"] = 0.0
 
 night_mask = (
@@ -683,18 +835,25 @@ profit_summary.loc[
 ] = total_night_store_cost
 
 
-# CONTRIBUTION AFTER STORE COST
+# ------------------------------------------------------------
+# 11. FINAL CONTRIBUTION
+# ------------------------------------------------------------
+
 profit_summary["contribution_after_store_cost"] = (
     profit_summary["contribution_before_store_cost"]
     - profit_summary["night_store_cost"]
 )
 
 
-# CONTRIBUTION PER ORDER
+# Contribution per order before store cost.
+
 profit_summary["before_per_order"] = (
     profit_summary["contribution_before_store_cost"]
     / profit_summary["total_orders"]
 )
+
+
+# Contribution per order after store cost.
 
 profit_summary["after_per_order"] = (
     profit_summary["contribution_after_store_cost"]
@@ -702,16 +861,53 @@ profit_summary["after_per_order"] = (
 )
 
 
+# ------------------------------------------------------------
+# 12. DISPLAY COST ASSUMPTIONS
+# ------------------------------------------------------------
 
-# TOGGLE
+with st.expander("View Profitability Cost Assumptions"):
 
+    st.write(
+        f"Gross margin on goods: {GROSS_MARGIN:.0%}"
+    )
+
+    st.write(
+        f"Packaging cost per order: ₹{PACKAGING_COST:.2f}"
+    )
+
+    st.write(
+        f"Night store cost per store per night: "
+        f"₹{NIGHT_STORE_COST:,.2f}"
+    )
+
+    st.write(
+        f"Night-enabled stores selected: "
+        f"{number_of_night_stores}"
+    )
+
+    st.write(
+        f"Operating nights: {operating_nights}"
+    )
+
+    st.write(
+        f"Total night store operating cost: "
+        f"₹{total_night_store_cost:,.2f}"
+    )
+
+
+# ------------------------------------------------------------
+# 13. CONTRIBUTION MARGIN TOGGLE
+# ------------------------------------------------------------
 
 st.subheader("Contribution Margin: Day vs Night")
 
 show_store_cost = st.toggle(
     "Include Night Store Operating Costs",
     value=True,
-    help="Switch between contribution before and after night store operating costs."
+    help=(
+        "Switch between contribution before and after "
+        "night store operating costs."
+    )
 )
 
 
@@ -724,7 +920,8 @@ if show_store_cost:
     )
 
     st.info(
-        "Showing contribution after deducting night store operating costs."
+        "Showing contribution after deducting "
+        "night store operating costs."
     )
 
 else:
@@ -736,13 +933,14 @@ else:
     )
 
     st.info(
-        "Showing contribution before deducting night store operating costs."
+        "Showing contribution before deducting "
+        "night store operating costs."
     )
 
 
-
-# KPI CARDS
-
+# ------------------------------------------------------------
+# 14. KPI CARDS
+# ------------------------------------------------------------
 
 day_data = profit_summary[
     profit_summary["order_period"] == "Day"
@@ -763,6 +961,7 @@ night_contribution = (
     if not night_data.empty else 0
 )
 
+
 col1, col2 = st.columns(2)
 
 col1.metric(
@@ -776,9 +975,9 @@ col2.metric(
 )
 
 
-
-# CONTRIBUTION COMPARISON CHART
-
+# ------------------------------------------------------------
+# 15. CONTRIBUTION COMPARISON CHART
+# ------------------------------------------------------------
 
 fig_profit = px.bar(
     profit_summary,
@@ -793,6 +992,7 @@ fig_profit = px.bar(
     }
 )
 
+
 fig_profit.update_layout(
     template="plotly_white",
     xaxis_title="Order Period",
@@ -800,33 +1000,10 @@ fig_profit.update_layout(
     showlegend=False
 )
 
+
 st.plotly_chart(
     fig_profit,
     use_container_width=True
-)
-
-
-
-# FINANCIAL BREAKDOWN
-
-
-st.subheader("Financial Breakdown")
-
-display_columns = [
-    "order_period",
-    "total_orders",
-    "net_revenue",
-    "rider_cost",
-    "packaging_cost",
-    "night_store_cost",
-    "contribution_before_store_cost",
-    "contribution_after_store_cost"
-]
-
-st.dataframe(
-    profit_summary[display_columns].round(2),
-    use_container_width=True,
-    hide_index=True
 )
 
 

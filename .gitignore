@@ -9,9 +9,15 @@ __pycache__/
 .venv/
 venv/
 
-# Data
+# Ignore raw and processed data by default
 data/raw/*
 data/processed/*
+
+# Include files required by Streamlit dashboard
+!data/raw/cost_rider_by_hour.csv
+!data/raw/stores.csv
+!data/processed/orders_cleaned.csv
+!data/processed/experiment_assignment.csv
 
 # Database
 *.db
@@ -20,3 +26,12 @@ data/processed/*
 # System
 .DS_Store
 Thumbs.db
+
+# Secrets and environment variables
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python cache
+.pytest_cache/
